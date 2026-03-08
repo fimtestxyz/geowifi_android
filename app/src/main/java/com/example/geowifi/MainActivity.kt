@@ -37,6 +37,7 @@ import com.example.geowifi.utils.getSignalStrength
 import com.example.geowifi.utils.ExportUtility
 import com.example.geowifi.ui.theme.AppleTheme
 import com.example.geowifi.ui.screens.*
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -65,13 +66,45 @@ class GeoWifiViewModel(context: Context) : ViewModel() {
         emptyList()
     )
 
+    var isWifiScanningEnabled by mutableStateOf(true)
+        private set
+
+    fun toggleWifiScanning(enabled: Boolean) {
+        isWifiScanningEnabled = enabled
+    }
+
+    var isWeatherEnabled by mutableStateOf(false)
+        private set
+
+    fun toggleWeather(enabled: Boolean) {
+        isWeatherEnabled = enabled
+    }
+
+    var isWeatherServiceDown by mutableStateOf(false)
+        private set
+
+    fun updateWeatherServiceStatus(down: Boolean) {
+        isWeatherServiceDown = down
+    }
+
     var activeTripId by mutableStateOf<Long?>(null)
         private set
 
-    fun startTrip(name: String) {
-        viewModelScope.launch {
+    fun startTrip(name: String): kotlinx.coroutines.Deferred<Long> {
+        return viewModelScope.async {
             val tripId = database.dao().insertTrip(Trip(name = name))
             activeTripId = tripId
+            tripId
+        }
+    }
+
+    fun resumeTrip(tripId: Long) {
+        viewModelScope.launch {
+            val trip = database.dao().getTripById(tripId)
+            if (trip != null) {
+                database.dao().updateTrip(trip.copy(endedTime = null, isPaused = false))
+                activeTripId = tripId
+            }
         }
     }
 
@@ -143,6 +176,13 @@ class GeoWifiViewModel(context: Context) : ViewModel() {
     fun clearLogs() {
         viewModelScope.launch {
             database.dao().clearAll()
+        }
+    }
+
+    fun deleteLog(log: LocationWithWifi) {
+        viewModelScope.launch {
+            // Need to add deleteLocation to DAO if not exists, or use a query
+            database.dao().deleteLocation(log.location)
         }
     }
 }

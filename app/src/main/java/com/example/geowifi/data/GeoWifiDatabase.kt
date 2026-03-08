@@ -128,6 +128,9 @@ interface GeoWifiDao {
     @Query("DELETE FROM location_logs")
     suspend fun clearAll()
 
+    @Delete
+    suspend fun deleteLocation(location: LocationLog)
+
     // Trip operations
     @Insert
     suspend fun insertTrip(trip: Trip): Long

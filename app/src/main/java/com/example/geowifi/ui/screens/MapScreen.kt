@@ -24,6 +24,7 @@ import com.example.geowifi.GeoWifiViewModel
 import com.example.geowifi.data.*
 import com.example.geowifi.service.TrackingService
 import com.example.geowifi.ui.components.AppleCard
+import com.example.geowifi.utils.ExportUtility
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
@@ -32,6 +33,7 @@ import org.osmdroid.views.overlay.Polyline
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -39,6 +41,8 @@ fun MapScreen(viewModel: GeoWifiViewModel) {
     val logs by viewModel.logs.collectAsState()
     val trips by viewModel.trips.collectAsState()
     val activeTripId = viewModel.activeTripId
+    val isWeatherEnabled = viewModel.isWeatherEnabled
+    val isScanningEnabled = viewModel.isWifiScanningEnabled
     
     val context = LocalContext.current
     var showCurrentLocationInfo by remember { mutableStateOf(true) }
@@ -72,7 +76,7 @@ fun MapScreen(viewModel: GeoWifiViewModel) {
         drawerState = drawerState,
         drawerContent = {
             ModalDrawerSheet(
-                modifier = Modifier.fillMaxWidth(0.6f)
+                modifier = Modifier.fillMaxWidth(0.8f)
             ) {
                 TripHistoryPanel(
                     trips = trips,
@@ -83,7 +87,19 @@ fun MapScreen(viewModel: GeoWifiViewModel) {
                         scope.launch { drawerState.close() }
                     },
                     onDeleteTrip = { viewModel.deleteTrip(it) },
-                    onTogglePin = { viewModel.togglePinTrip(it) }
+                    onTogglePin = { viewModel.togglePinTrip(it) },
+                    onExportTrip = { trip ->
+                        scope.launch {
+                            val tripData = viewModel.getTripWithLocations(trip.id).first()
+                            if (tripData != null) {
+                                ExportUtility.exportTripToJson(context, tripData)
+                            }
+                        }
+                    },
+                    onCreateTrip = { 
+                        scope.launch { drawerState.close() }
+                        showTripNameDialog = true 
+                    }
                 )
             }
         }
@@ -183,20 +199,46 @@ fun MapScreen(viewModel: GeoWifiViewModel) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(bottom = 100.dp, start = 16.dp)
+                    .padding(16.dp)
             ) {
-                WeatherStatusOverlay(
-                    isMinimized = isWeatherMinimized,
-                    onToggleMinimize = { isWeatherMinimized = !isWeatherMinimized }
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (isWeatherEnabled) {
+                        WeatherStatusOverlay(
+                            isMinimized = isWeatherMinimized,
+                            onToggleMinimize = { isWeatherMinimized = !isWeatherMinimized }
+                        )
+                    }
+                    
+                    FloatingActionButton(
+                        onClick = { viewModel.toggleWeather(!isWeatherEnabled) },
+                        containerColor = if (isWeatherEnabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                        contentColor = if (isWeatherEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        val icon = if (viewModel.isWeatherServiceDown) Icons.Default.CloudOff else Icons.Default.Cloud
+                        Icon(icon, contentDescription = "Toggle Weather")
+                    }
+                }
             }
 
             // Current Location Info Card / Icon
-            Box(
+            Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(16.dp)
+                    .padding(16.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                // WiFi Toggle above location
+                FloatingActionButton(
+                    onClick = { viewModel.toggleWifiScanning(!isScanningEnabled) },
+                    containerColor = if (isScanningEnabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                    contentColor = if (isScanningEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(if (isScanningEnabled) Icons.Default.Wifi else Icons.Default.WifiOff, contentDescription = "Toggle WiFi")
+                }
+
                 if (isLocationMinimized) {
                     FloatingActionButton(
                         onClick = { isLocationMinimized = false },
@@ -233,6 +275,17 @@ fun MapScreen(viewModel: GeoWifiViewModel) {
                     isPlaying = isPlaying,
                     onIndexChange = { playbackIndex = it },
                     onTogglePlay = { isPlaying = !isPlaying },
+                    onResume = {
+                        viewModel.resumeTrip(playbackTripId)
+                        trackingEnabled = true
+                        val intent = Intent(context, TrackingService::class.java).apply {
+                            putExtra(TrackingService.EXTRA_INTERVAL, interval)
+                            putExtra(TrackingService.EXTRA_HIGH_ACCURACY, highAccuracy)
+                            putExtra(TrackingService.EXTRA_TRIP_ID, playbackTripId)
+                        }
+                        context.startService(intent)
+                        isPlaybackMode = false
+                    },
                     onClose = { isPlaybackMode = false; playbackTripId = -1L }
                 )
                 
@@ -263,13 +316,16 @@ fun MapScreen(viewModel: GeoWifiViewModel) {
                 confirmButton = {
                     TextButton(onClick = {
                         showTripNameDialog = false
-                        viewModel.startTrip(tripName)
-                        trackingEnabled = true
-                        val intent = Intent(context, TrackingService::class.java).apply {
-                            putExtra(TrackingService.EXTRA_INTERVAL, interval)
-                            putExtra(TrackingService.EXTRA_HIGH_ACCURACY, highAccuracy)
+                        scope.launch {
+                            val tripId = viewModel.startTrip(tripName).await()
+                            trackingEnabled = true
+                            val intent = Intent(context, TrackingService::class.java).apply {
+                                putExtra(TrackingService.EXTRA_INTERVAL, interval)
+                                putExtra(TrackingService.EXTRA_HIGH_ACCURACY, highAccuracy)
+                                putExtra(TrackingService.EXTRA_TRIP_ID, tripId)
+                            }
+                            context.startService(intent)
                         }
-                        context.startService(intent)
                     }) {
                         Text("Start")
                     }
@@ -467,13 +523,25 @@ fun TripHistoryPanel(
     trips: List<Trip>,
     onTripSelected: (Trip) -> Unit,
     onDeleteTrip: (Trip) -> Unit,
-    onTogglePin: (Trip) -> Unit
+    onTogglePin: (Trip) -> Unit,
+    onExportTrip: (Trip) -> Unit,
+    onCreateTrip: () -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
     val filteredTrips = trips.filter { it.name.contains(searchQuery, ignoreCase = true) }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Text("Trip History", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(bottom = 16.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Trip History", style = MaterialTheme.typography.headlineSmall)
+            IconButton(onClick = onCreateTrip) {
+                Icon(Icons.Default.Add, "New Trip", tint = MaterialTheme.colorScheme.primary)
+            }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
         
         OutlinedTextField(
             value = searchQuery,
@@ -488,7 +556,7 @@ fun TripHistoryPanel(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(filteredTrips) { trip ->
-                TripItem(trip, onTripSelected, onDeleteTrip, onTogglePin)
+                TripItem(trip, onTripSelected, onDeleteTrip, onTogglePin, onExportTrip)
             }
         }
     }
@@ -499,7 +567,8 @@ fun TripItem(
     trip: Trip,
     onTripSelected: (Trip) -> Unit,
     onDeleteTrip: (Trip) -> Unit,
-    onTogglePin: (Trip) -> Unit
+    onTogglePin: (Trip) -> Unit,
+    onExportTrip: (Trip) -> Unit
 ) {
     val sdf = SimpleDateFormat("MMM dd, HH:mm", Locale.getDefault())
     
@@ -518,6 +587,9 @@ fun TripItem(
                     tint = if (trip.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            IconButton(onClick = { onExportTrip(trip) }) {
+                Icon(Icons.Default.Share, "Export JSON", tint = MaterialTheme.colorScheme.primary)
+            }
             IconButton(onClick = { onDeleteTrip(trip) }) {
                 Icon(Icons.Default.Delete, "Delete", tint = MaterialTheme.colorScheme.error)
             }
@@ -533,6 +605,7 @@ fun PlaybackControls(
     isPlaying: Boolean,
     onIndexChange: (Int) -> Unit,
     onTogglePlay: () -> Unit,
+    onResume: () -> Unit,
     onClose: () -> Unit
 ) {
     AppleCard(modifier = modifier.fillMaxWidth()) {
@@ -547,6 +620,9 @@ fun PlaybackControls(
                     valueRange = 0f..((playbackLocations.size - 1).coerceAtLeast(0)).toFloat(),
                     modifier = Modifier.weight(1f)
                 )
+                Button(onClick = onResume, modifier = Modifier.padding(horizontal = 4.dp)) {
+                    Text("Resume")
+                }
                 IconButton(onClick = onClose) {
                     Icon(Icons.Default.Close, null)
                 }

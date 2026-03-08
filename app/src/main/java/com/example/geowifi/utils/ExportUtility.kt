@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
 import com.example.geowifi.data.LocationWithWifi
+import com.example.geowifi.data.TripWithLocations
+import com.google.gson.GsonBuilder
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
@@ -27,6 +29,32 @@ object ExportUtility {
         }
 
         context.startActivity(Intent.createChooser(emailIntent, "Send logs via..."))
+    }
+
+    fun exportTripToJson(context: Context, tripWithLocations: TripWithLocations) {
+        val gson = GsonBuilder().setPrettyPrinting().create()
+        val jsonString = gson.toJson(tripWithLocations)
+        val fileName = "trip_${tripWithLocations.trip.id}_${System.currentTimeMillis()}.json"
+        val file = File(context.cacheDir, fileName)
+        
+        try {
+            file.writeText(jsonString)
+            val contentUri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
+
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/json"
+                putExtra(Intent.EXTRA_SUBJECT, "GeoWiFi Trip Data - ${tripWithLocations.trip.name}")
+                putExtra(Intent.EXTRA_STREAM, contentUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(shareIntent, "Export JSON via..."))
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
     }
 
     private fun createCsvFile(context: Context, logs: List<LocationWithWifi>): File? {

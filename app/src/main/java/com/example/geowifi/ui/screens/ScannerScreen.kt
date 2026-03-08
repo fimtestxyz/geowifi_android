@@ -16,6 +16,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -31,6 +32,7 @@ import com.example.geowifi.utils.getWifiStandard
 @Composable
 fun ScannerScreen(viewModel: GeoWifiViewModel) {
     val results by viewModel.wifiScanResults
+    val isScanningEnabled = viewModel.isWifiScanningEnabled
     
     Column(
         modifier = Modifier
@@ -47,19 +49,29 @@ fun ScannerScreen(viewModel: GeoWifiViewModel) {
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold
             )
-            IconButton(
-                onClick = { viewModel.startScan() },
-                colors = IconButtonDefaults.iconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(
+                    checked = isScanningEnabled,
+                    onCheckedChange = { viewModel.toggleWifiScanning(it) },
+                    modifier = Modifier.padding(end = 8.dp)
                 )
-            ) {
-                Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                IconButton(
+                    onClick = { viewModel.startScan() },
+                    enabled = isScanningEnabled,
+                    colors = IconButtonDefaults.iconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                }
             }
         }
         
         Text(
-            text = "Found ${results.size} networks.",
+            text = if (isScanningEnabled) "Found ${results.size} networks." else "WiFi Scanning is disabled.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(bottom = 16.dp)
@@ -67,9 +79,10 @@ fun ScannerScreen(viewModel: GeoWifiViewModel) {
 
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 16.dp)
+            contentPadding = PaddingValues(bottom = 16.dp),
+            modifier = Modifier.alpha(if (isScanningEnabled) 1f else 0.5f)
         ) {
-            items(results, key = { it.BSSID }) { result ->
+            items(if (isScanningEnabled) results else emptyList(), key = { it.BSSID }) { result ->
                 WifiListItem(result)
             }
         }

@@ -66,6 +66,7 @@ dependencies {
     // Location & Maps
     implementation("com.google.android.gms:play-services-location:21.3.0")
     implementation("org.osmdroid:osmdroid-android:6.1.18")
+    implementation("com.google.code.gson:gson:2.10.1")
     
     // Room Database
     val room_version = "2.6.1"
