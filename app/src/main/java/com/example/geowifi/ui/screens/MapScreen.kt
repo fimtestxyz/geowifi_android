@@ -8,6 +8,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -60,6 +61,10 @@ fun MapScreen(viewModel: GeoWifiViewModel) {
 
     var isWeatherMinimized by remember { mutableStateOf(false) }
     var isLocationMinimized by remember { mutableStateOf(false) }
+
+    // Speed Analysis state
+    var isSpeedAnalysisMode by remember { mutableStateOf(false) }
+    var speedStats by remember { mutableStateOf<TripSpeedStats?>(null) }
 
     // Playback state
     var isPlaybackMode by remember { mutableStateOf(false) }
@@ -119,13 +124,21 @@ fun MapScreen(viewModel: GeoWifiViewModel) {
                 },
                 update = { mapView ->
                     if (isPlaybackMode && playbackLocations.isNotEmpty()) {
-                        updatePlaybackMap(mapView, playbackLocations, playbackIndex)
+                        updatePlaybackMap(mapView, playbackLocations, playbackIndex, isSpeedAnalysisMode, speedStats)
                     } else {
-                        updateMap(mapView, logs)
+                        updateMap(mapView, logs, isSpeedAnalysisMode, speedStats)
                     }
                 },
                 modifier = Modifier.fillMaxSize()
             )
+
+            if (isSpeedAnalysisMode && speedStats != null) {
+                SpeedStatsOverlay(
+                    stats = speedStats!!,
+                    onClose = { isSpeedAnalysisMode = false },
+                    modifier = Modifier.align(Alignment.Center).padding(16.dp)
+                )
+            }
 
             // Side Panel Toggle
             FloatingActionButton(
@@ -163,6 +176,32 @@ fun MapScreen(viewModel: GeoWifiViewModel) {
                     modifier = Modifier.size(48.dp)
                 ) {
                     Icon(Icons.Default.Settings, contentDescription = null)
+                }
+
+                FloatingActionButton(
+                    onClick = { 
+                        if (isPlaybackMode && playbackLocations.isNotEmpty()) {
+                            speedStats = viewModel.analyzeTripSpeed(playbackLocations)
+                            isSpeedAnalysisMode = !isSpeedAnalysisMode
+                        } else if (logs.isNotEmpty()) {
+                            // Analyze current session logs
+                            val currentLocations = logs.reversed().map { 
+                                TripLocation(
+                                    tripId = -1, 
+                                    latitude = it.location.latitude, 
+                                    longitude = it.location.longitude, 
+                                    timestamp = it.location.timestamp
+                                )
+                            }
+                            speedStats = viewModel.analyzeTripSpeed(currentLocations)
+                            isSpeedAnalysisMode = !isSpeedAnalysisMode
+                        }
+                    },
+                    containerColor = if (isSpeedAnalysisMode) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                    contentColor = if (isSpeedAnalysisMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.Default.Speed, contentDescription = "Analyze Speed")
                 }
 
                 if (activeTripId == null) {
@@ -436,7 +475,7 @@ fun LocationInfoCard(log: LocationWithWifi, onMinimize: () -> Unit) {
     }
 }
 
-fun updateMap(mapView: MapView, logs: List<LocationWithWifi>) {
+fun updateMap(mapView: MapView, logs: List<LocationWithWifi>, isSpeedAnalysis: Boolean = false, speedStats: TripSpeedStats? = null) {
     mapView.overlays.clear()
     
     if (logs.isEmpty()) return
@@ -451,6 +490,10 @@ fun updateMap(mapView: MapView, logs: List<LocationWithWifi>) {
     path.outlinePaint.isAntiAlias = true
     path.outlinePaint.strokeCap = android.graphics.Paint.Cap.ROUND
     mapView.overlays.add(path)
+
+    if (isSpeedAnalysis && speedStats != null) {
+        addSpeedMarkers(mapView, speedStats.speedPoints)
+    }
     
     val latest = logs.first()
     val marker = Marker(mapView)
@@ -639,7 +682,13 @@ fun PlaybackControls(
     }
 }
 
-fun updatePlaybackMap(mapView: MapView, locations: List<TripLocation>, index: Int) {
+fun updatePlaybackMap(
+    mapView: MapView, 
+    locations: List<TripLocation>, 
+    index: Int, 
+    isSpeedAnalysis: Boolean = false, 
+    speedStats: TripSpeedStats? = null
+) {
     mapView.overlays.clear()
     if (locations.isEmpty()) return
 
@@ -656,6 +705,10 @@ fun updatePlaybackMap(mapView: MapView, locations: List<TripLocation>, index: In
     traveledPath.outlinePaint.color = android.graphics.Color.parseColor("#007AFF")
     traveledPath.outlinePaint.strokeWidth = 12f
     mapView.overlays.add(traveledPath)
+
+    if (isSpeedAnalysis && speedStats != null) {
+        addSpeedMarkers(mapView, speedStats.speedPoints)
+    }
 
     val current = locations[index]
     val next = if (index < locations.size - 1) locations[index + 1] else null
@@ -676,6 +729,26 @@ fun updatePlaybackMap(mapView: MapView, locations: List<TripLocation>, index: In
     mapView.invalidate()
 }
 
+fun addSpeedMarkers(mapView: MapView, speedPoints: List<SpeedPoint>) {
+    speedPoints.forEach { point ->
+        val marker = Marker(mapView)
+        marker.position = GeoPoint(point.latitude, point.longitude)
+        marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+        marker.title = "${point.category.label}: ${String.format("%.1f", point.speedKmh)} km/h"
+        
+        // Use android built-in icons that roughly match the categories
+        val iconRes = when (point.category) {
+            SpeedCategory.WALKING -> android.R.drawable.ic_menu_directions
+            SpeedCategory.VEHICLE -> android.R.drawable.ic_menu_mylocation
+            SpeedCategory.FLIGHT -> android.R.drawable.ic_menu_send
+            SpeedCategory.TELEPORTING -> android.R.drawable.ic_delete
+        }
+        
+        marker.icon = mapView.context.getDrawable(iconRes)
+        mapView.overlays.add(marker)
+    }
+}
+
 fun calculateBearing(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
     val phi1 = Math.toRadians(lat1)
     val phi2 = Math.toRadians(lat2)
@@ -683,4 +756,61 @@ fun calculateBearing(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Do
     val y = Math.sin(deltaLambda) * Math.cos(phi2)
     val x = Math.cos(phi1) * Math.sin(phi2) - Math.sin(phi1) * Math.cos(phi2) * Math.cos(deltaLambda)
     return (Math.toDegrees(Math.atan2(y, x)) + 360) % 360
+}
+
+@Composable
+fun SpeedStatsOverlay(stats: TripSpeedStats, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    AppleCard(
+        modifier = modifier.fillMaxWidth(0.85f),
+        backgroundColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Speed Analysis", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Default.Close, contentDescription = "Close")
+                }
+            }
+            
+            Spacer(modifier = Modifier.height(12.dp))
+            
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                StatItem("Avg Speed", "${String.format("%.1f", stats.avgSpeedKmh)} km/h")
+                StatItem("Max Speed", "${String.format("%.1f", stats.maxSpeedKmh)} km/h")
+                StatItem("Distance", "${String.format("%.2f", stats.totalDistanceKm)} km")
+            }
+            
+            Spacer(modifier = Modifier.height(16.dp))
+            
+            Text("Activity Distribution", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            
+            Column(modifier = Modifier.padding(top = 8.dp)) {
+                stats.categoryCounts.forEach { (category, count) ->
+                    if (count > 0) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        ) {
+                            Icon(category.icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(8.dp))
+                            Text(category.label, modifier = Modifier.weight(1f))
+                            Text("$count points", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StatItem(label: String, value: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
+    }
 }

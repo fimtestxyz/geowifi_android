@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.location.Location
 import android.net.wifi.ScanResult
 import android.net.wifi.WifiManager
 import android.os.Bundle
@@ -42,6 +43,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.osmdroid.config.Configuration
+import kotlin.math.abs
 
 class GeoWifiViewModel(context: Context) : ViewModel() {
     private val database = Room.databaseBuilder(
@@ -50,7 +52,7 @@ class GeoWifiViewModel(context: Context) : ViewModel() {
     ).fallbackToDestructiveMigration().build()
 
     private val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-    
+
     private val _wifiScanResults = mutableStateOf<List<ScanResult>>(emptyList())
     val wifiScanResults: State<List<ScanResult>> = _wifiScanResults
 
@@ -89,6 +91,46 @@ class GeoWifiViewModel(context: Context) : ViewModel() {
 
     var activeTripId by mutableStateOf<Long?>(null)
         private set
+
+    // Settings
+    private val prefs = context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+    
+    var isMapCachingEnabled by mutableStateOf(prefs.getBoolean("map_caching", true))
+        private set
+    
+    var mapCacheSizeMb by mutableIntStateOf(prefs.getInt("map_cache_size", 100))
+        private set
+
+    fun toggleMapCaching(enabled: Boolean) {
+        isMapCachingEnabled = enabled
+        prefs.edit().putBoolean("map_caching", enabled).apply()
+        updateMapConfiguration()
+    }
+
+    fun setMapCacheSize(sizeMb: Int) {
+        mapCacheSizeMb = sizeMb
+        prefs.edit().putInt("map_cache_size", sizeMb).apply()
+        updateMapConfiguration()
+    }
+
+    private fun updateMapConfiguration() {
+        val config = Configuration.getInstance()
+        if (isMapCachingEnabled) {
+            config.cacheMapTileCount = (mapCacheSizeMb / 0.1).toInt().toShort() // Rough estimate
+            config.tileFileSystemCacheMaxBytes = mapCacheSizeMb * 1024L * 1024L
+        } else {
+            config.tileFileSystemCacheMaxBytes = 0L
+        }
+    }
+
+    fun clearMapCache() {
+        val config = Configuration.getInstance()
+        val cacheDir = config.osmdroidTileCache
+        if (cacheDir.exists()) {
+            cacheDir.deleteRecursively()
+            cacheDir.mkdirs()
+        }
+    }
 
     fun startTrip(name: String): kotlinx.coroutines.Deferred<Long> {
         return viewModelScope.async {
@@ -181,12 +223,73 @@ class GeoWifiViewModel(context: Context) : ViewModel() {
 
     fun deleteLog(log: LocationWithWifi) {
         viewModelScope.launch {
-            // Need to add deleteLocation to DAO if not exists, or use a query
             database.dao().deleteLocation(log.location)
         }
     }
-}
 
+    // Speed Analysis Logic
+    fun analyzeTripSpeed(locations: List<TripLocation>): TripSpeedStats? {
+        if (locations.size < 2) return null
+
+        val speedPoints = mutableListOf<SpeedPoint>()
+        var totalDistance = 0.0
+        var maxSpeed = 0.0
+        val categoryCounts = mutableMapOf<SpeedCategory, Int>()
+        SpeedCategory.values().forEach { categoryCounts[it] = 0 }
+
+        for (i in 0 until locations.size - 1) {
+            val loc1 = locations[i]
+            val loc2 = locations[i + 1]
+
+            val timeDiffSeconds = abs(loc2.timestamp - loc1.timestamp) / 1000.0
+            if (timeDiffSeconds == 0.0) continue
+
+            val results = FloatArray(1)
+            Location.distanceBetween(
+                loc1.latitude, loc1.longitude,
+                loc2.latitude, loc2.longitude,
+                results
+            )
+            val distance = results[0].toDouble()
+            totalDistance += distance
+
+            val speedMs = distance / timeDiffSeconds
+            val speedKmh = speedMs * 3.6
+
+            val category = when {
+                speedKmh > 1000.0 -> SpeedCategory.TELEPORTING
+                speedKmh > 250.0 -> SpeedCategory.FLIGHT
+                speedKmh > 7.0 -> SpeedCategory.VEHICLE
+                else -> SpeedCategory.WALKING
+            }
+
+            maxSpeed = maxOf(maxSpeed, speedKmh)
+            categoryCounts[category] = categoryCounts[category]!! + 1
+
+            speedPoints.add(
+                SpeedPoint(
+                    category = category,
+                    speedKmh = speedKmh,
+                    timestamp = loc2.timestamp,
+                    latitude = loc2.latitude,
+                    longitude = loc2.longitude
+                )
+            )
+        }
+
+        val avgSpeed = if (speedPoints.isNotEmpty()) {
+            speedPoints.map { it.speedKmh }.average()
+        } else 0.0
+
+        return TripSpeedStats(
+            avgSpeedKmh = avgSpeed,
+            maxSpeedKmh = maxSpeed,
+            totalDistanceKm = totalDistance / 1000.0,
+            categoryCounts = categoryCounts,
+            speedPoints = speedPoints
+        )
+    }
+}
 class MainActivity : ComponentActivity() {
     private lateinit var viewModel: GeoWifiViewModel
 
@@ -208,6 +311,14 @@ class MainActivity : ComponentActivity() {
         // Initialize OSMDroid config
         Configuration.getInstance().load(this, getSharedPreferences("osmdroid", MODE_PRIVATE))
         Configuration.getInstance().userAgentValue = packageName
+        
+        // Apply saved map caching settings
+        val config = Configuration.getInstance()
+        if (viewModel.isMapCachingEnabled) {
+            config.tileFileSystemCacheMaxBytes = viewModel.mapCacheSizeMb * 1024L * 1024L
+        } else {
+            config.tileFileSystemCacheMaxBytes = 0L
+        }
 
         setContent {
             AppleTheme {
@@ -264,6 +375,12 @@ fun GeoWifiApp(viewModel: GeoWifiViewModel) {
                     icon = { Icon(Icons.Default.Wifi, "Scanner") },
                     label = { Text("WiFi") }
                 )
+                NavigationBarItem(
+                    selected = currentTab == 3,
+                    onClick = { currentTab = 3 },
+                    icon = { Icon(Icons.Default.Settings, "Settings") },
+                    label = { Text("Settings") }
+                )
             }
         }
     ) { padding ->
@@ -287,6 +404,7 @@ fun GeoWifiApp(viewModel: GeoWifiViewModel) {
                     0 -> MapScreen(viewModel)
                     1 -> HistoryScreen(viewModel)
                     2 -> ScannerScreen(viewModel)
+                    3 -> SettingsScreen(viewModel)
                 }
             }
         }
